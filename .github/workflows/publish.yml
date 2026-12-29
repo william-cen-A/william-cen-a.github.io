@@ -1,0 +1,153 @@
+name: Publish RL notes
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rl-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: quarto-dev/quarto-actions/setup@v2
+      - name: Prepare six chapters from the repository
+        shell: python
+        run: |
+          import json, re, shutil
+          from pathlib import Path
+
+          # Only prepare copies. The checked-in files are not rewritten.
+          root = Path("rl-quarto-build")
+          root.mkdir()
+          chapters = [
+              ("Introduction", "Introduction/index.qmd", "00  引言", "智能体如何描述环境，策略、价值和模型分别回答什么问题？"),
+              ("Multi-Armed-Bandits", "bandits.qmd", "01  多臂老虎机", "只知道已选动作的结果，怎样在探索与利用之间做选择？"),
+              ("Planning-with-a-Known-Model", "planning.qmd", "02  已知模型与规划", "从 Bellman 方程、动态规划到 MPC 和树搜索。"),
+              ("Model-Free-RL", "model-free.qmd", "03  无模型学习", "沿着价值、策略和 Actor-Critic 三条路线学习。"),
+              ("Learning-a-Model", "learn-model.qmd", "04  学习环境模型", "从预测下一步，到用短轨迹训练策略。"),
+              ("Imitation-Learning", "imitation.qmd", "05  模仿学习", "如何利用专家示范、纠正和偏好？"),
+          ]
+          files = list(Path(".").glob("*.md")) + list(Path("Introduction").glob("*.md"))
+          def key(s):
+              return re.sub('[^a-z0-9]', '', s.lower())
+          pages = []
+          for i, (slug, out, title, desc) in enumerate(chapters):
+              matches = [f for f in files if key(f.stem).endswith(key(slug))]
+              if not matches and i:
+                  matches = [f for f in files if re.match(rf"^0?{i}[.、 _-]", f.name)]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected one Markdown file for {slug}, found {matches}")
+              pages.append((matches[0], out, title, desc, slug))
+          home = ["---", 'title: "强化学习笔记"', 'subtitle: "COMP 4212 · William Cen"', "toc: false", "---", "",
+                  "从一个问题开始：智能体如何学会做出长期来看更好的选择？可以按顺序阅读，也可以从下面的任一章开始。", ""]
+          sidebar = [{"text":"学习路线","href":"index.qmd"}]
+          for src, out, title, desc, slug in pages:
+              print(f"{src} -> {out}")
+              dest = root / out
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              text = src.read_text(encoding="utf-8-sig")
+              text = re.sub(r'(?m)^\\(?:\[|\])[ \t]*$', '$$', text)
+              text = re.sub(r'(?ms)^\x60{3}math[ \t]*\n(.*?)^\x60{3}[ \t]*$', lambda m: '$$\n'+m[1]+'$$', text)
+              if slug == "Introduction":
+                  text = re.sub(r'(?m)^([一二三四五六七八九十]+、[^\n]+)$', r'## \1', text)
+              if not text.startswith("---\n"):
+                  head = re.match(r"^#\s+([^\n]+)\n", text)
+                  heading = head[1] if head else title.split("  ", 1)[-1]
+                  if head:
+                      text = text[head.end():]
+                  text = "---\ntitle: " + json.dumps(heading, ensure_ascii=False) + "\n---\n\n" + text
+              for other, target, _, _, old in pages:
+                  for name in (old+".md", other.name):
+                      for prefix in ("", "./"):
+                          text = text.replace("]("+prefix+name+")", "](/"+target+")")
+              dest.write_text(text, encoding="utf-8")
+              sidebar.append({"text":title, "href":out})
+              home.extend([f"## [{title}]({out})", "", desc, ""])
+          for p in (Path("Introduction/rl-flow.webp"), Path("model-roadmap.png")):
+              if p.is_file():
+                  shutil.copy2(p, root / p)
+              else:
+                  print(f"::warning::Missing optional illustration {p}")
+          (root/"index.qmd").write_text("\n".join(home),encoding="utf-8")
+          (root/"_quarto.yml").write_text('''project:
+            type: website
+            output-dir: _site
+          website:
+            title: "William Cen · RL"
+            site-url: "https://william-cen-a.github.io/"
+            page-navigation: true
+            search:
+              location: sidebar
+              type: textbox
+            sidebar:
+              style: docked
+              contents: ''' + json.dumps(sidebar,ensure_ascii=False) + '''
+          lang: zh
+          execute:
+            enabled: false
+          format:
+            html:
+              theme: cosmo
+              toc: true
+              toc-depth: 3
+              html-math-method: mathjax
+              css: styles.css
+              include-after-body: open-section.html
+          ''',encoding="utf-8")
+          (root/"styles.css").write_text("""
+          :root {--bs-link-color:#006c66}
+          main {line-height:1.84}
+          main h1,main h2,main h3 {color:#173b51;line-height:1.4}
+          main h2 {margin-top:1.65em}
+          main details {margin:1em 0;padding:.75em 1em;border:1px solid #bdd9d6;border-radius:10px}
+          main details details {background:#f5faf9}
+          main summary {color:#00665e;font-weight:600;cursor:pointer}
+          main details[open]>summary {margin-bottom:1em}
+          main img {max-width:100%;height:auto}
+          mjx-container[display="true"] {overflow-x:auto;overflow-y:hidden;padding:.4em 0}
+          """,encoding="utf-8")
+          (root/"open-section.html").write_text("""
+          <script>
+          function expandTarget(){
+            const el=document.getElementById(decodeURIComponent(location.hash.slice(1)));
+            if(!el)return;
+            for(let p=el;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;
+            el.scrollIntoView();
+          }
+          window.addEventListener('hashchange',expandTarget);
+          window.addEventListener('load',expandTarget);
+          </script>
+          """,encoding="utf-8")
+      - name: Render website and verify output
+        working-directory: rl-quarto-build
+        run: |
+          quarto render
+          for page in index Introduction/index bandits planning model-free learn-model imitation; do
+            test -s "_site/$page.html" || { echo "Missing page $page"; exit 1; }
+          done
+          test -s _site/search.json
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: rl-quarto-build/_site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
